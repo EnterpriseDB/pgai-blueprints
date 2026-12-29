@@ -185,11 +185,16 @@ BEGIN
                 ORDER BY bl.s DESC
                 LIMIT 20
             ),
+            ordered_candidates AS (
+                SELECT id, brnk, arnk, doc_text,
+                       ROW_NUMBER() OVER (ORDER BY brnk NULLS LAST, arnk NULLS LAST, id) AS rn
+                FROM candidates
+            ),
             reranked AS (
                 -- aidb.rerank_text falls back to RRF via outer EXCEPTION.
                 SELECT r.idx, r.score
-                FROM (SELECT array_agg(doc_text ORDER BY brnk NULLS LAST, arnk NULLS LAST) AS docs
-                      FROM candidates) c,
+                FROM (SELECT array_agg(doc_text ORDER BY rn) AS docs
+                      FROM ordered_candidates) c,
                      LATERAL aidb.rerank_text('bge_reranker_base', q, c.docs) r
             ),
             fraud_join AS (
@@ -204,7 +209,7 @@ BEGIN
                 c.brnk AS bm25_rank, c.arnk AS sem_rank,
                 (EXTRACT(EPOCH FROM (clock_timestamp() - t_start)) * 1000)::INTEGER AS query_ms
             FROM reranked rr
-            JOIN candidates c ON c.id = (SELECT id FROM candidates ORDER BY id LIMIT 1 OFFSET rr.idx - 1)
+            JOIN ordered_candidates c ON c.rn = rr.idx
             JOIN transactions t ON t.tx_id = c.id
             LEFT JOIN fraud_join fl ON fl.tx_id = t.tx_id
             ORDER BY rr.score DESC
